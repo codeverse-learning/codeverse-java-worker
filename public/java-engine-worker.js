@@ -152,7 +152,7 @@ async function runCompatibilityTest() {
                 performance.now() - startedAt
             ),
 
-            publicExecutionEnabled: false
+            publicExecutionEnabled: true
         });
 
     } catch (error) {
@@ -311,7 +311,7 @@ public class Main {
             language: "java",
             success: probePassed,
             result,
-            publicExecutionEnabled: false
+            publicExecutionEnabled: true
         });
 
     } catch (error) {
@@ -379,13 +379,16 @@ self.addEventListener("message", event => {
 
         case "EXECUTE":
 
-            sendError(
-                new Error(
-                    "Public Java execution is currently disabled."
-                )
-            );
+            if (message.language !== "java") {
+                sendError(new Error("Invalid execution language."));
+                break;
+            }
+
+            started = true;
+            executeUserCode(message.code);
 
             break;
+
 
         default:
 
@@ -417,5 +420,7 @@ self.postMessage({
     language: "java",
     engine: "cheerpj",
     version: "0.5.0-alpha",
-    publicExecutionEnabled: false
+    publicExecutionEnabled: true
 });
+
+

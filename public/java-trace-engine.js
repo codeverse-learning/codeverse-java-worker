@@ -255,6 +255,14 @@ public class AutoProbe {
 
                     String name = node.getName().toString();
 
+                    if (m.getParameters().stream().anyMatch(p ->
+                        p.getName().contentEquals(name) &&
+                        Set.of("String", "String[]")
+                            .contains(p.getType().toString())
+                    )) {
+                        reject("String parameter access is restricted in Java Beta.");
+                    }
+
                     if (
                         !variables.contains(name) &&
                         !name.equals("String")
@@ -1319,5 +1327,8 @@ public class TraceEntry {
     };
 
 })();
+
+
+
 
 

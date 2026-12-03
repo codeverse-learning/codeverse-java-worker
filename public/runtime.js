@@ -195,7 +195,7 @@ function runTraceWorker(requestId, sourceCode = null) {
 
                     if (
                         data.language !== "java" ||
-                        data.publicExecutionEnabled !== false
+                        data.publicExecutionEnabled !== true
                     ) {
 
                         finish(
@@ -272,7 +272,7 @@ function runTraceWorker(requestId, sourceCode = null) {
 
                     if (
                         data.language !== "java" ||
-                        data.publicExecutionEnabled !== false ||
+                        data.publicExecutionEnabled !== true ||
                         typeof data.success !== "boolean" ||
                         !validateTraceResult(data.result)
                     ) {
@@ -652,7 +652,7 @@ async function runTraceTest(requestId) {
                 performance.now() - startedAt
             ),
 
-            publicExecutionEnabled: false
+            publicExecutionEnabled: true
         });
 
     } catch (error) {
@@ -715,7 +715,7 @@ window.addEventListener("message", event => {
             send("PONG", {
                 requestId: message.requestId,
                 language: "java",
-                publicExecutionEnabled: false
+                publicExecutionEnabled: true
             });
 
             break;
@@ -731,13 +731,49 @@ window.addEventListener("message", event => {
 
         case "EXECUTE":
 
-            send("ERROR", {
-                requestId: message.requestId,
-                error:
-                    "Public Java execution is currently disabled."
-            });
+            if (
+                message.language !== "java" ||
+                typeof message.code !== "string" ||
+                !message.code.trim() ||
+                message.code.length > 10000
+            ) {
+                send("ERROR", {
+                    requestId: message.requestId,
+                    error: "Invalid Java source code."
+                });
+                break;
+            }
+
+            if (testRunning) {
+                send("ERROR", {
+                    requestId: message.requestId,
+                    error: "Java execution is already running."
+                });
+                break;
+            }
+
+            testRunning = true;
+
+            runTraceWorker(message.requestId, message.code)
+                .then(data => {
+                    send("RESULT", {
+                        requestId: message.requestId,
+                        language: "java",
+                        result: data.result
+                    });
+                })
+                .catch(error => {
+                    send("ERROR", {
+                        requestId: message.requestId,
+                        error: describeError(error)
+                    });
+                })
+                .finally(() => {
+                    testRunning = false;
+                });
 
             break;
+
 
         default:
 
@@ -779,5 +815,7 @@ send("READY", {
     language: "java",
     engine: "cheerpj",
     version: "0.6.0-alpha",
-    publicExecutionEnabled: false
+    publicExecutionEnabled: true
 });
+
+
