@@ -278,11 +278,7 @@ public class AutoProbe {
                     ExpressionTree target =
                         node.getMethodSelect();
 
-                    boolean allowed =
-                        target instanceof IdentifierTree id &&
-                        methods.contains(
-                            id.getName().toString()
-                        );
+                    boolean allowed = false;
 
                     if (
                         !allowed &&
@@ -365,6 +361,75 @@ public class AutoProbe {
                     }
 
                     return super.visitNewArray(node, unused);
+                }
+
+                @Override
+                public Void visitBinary(
+                    BinaryTree node,
+                    Void unused
+                ) {
+                    if (node.getKind() == Tree.Kind.PLUS) {
+                        rejectStringAddition();
+                    }
+
+                    return super.visitBinary(node, unused);
+                }
+
+                @Override
+                public Void visitCompoundAssignment(
+                    CompoundAssignmentTree node,
+                    Void unused
+                ) {
+                    if (node.getKind() == Tree.Kind.PLUS_ASSIGNMENT) {
+                        rejectStringAddition();
+                    }
+
+                    return super.visitCompoundAssignment(node, unused);
+                }
+
+                private void rejectStringAddition() {
+
+                    final boolean[] containsStrings = {false};
+
+                    new TreeScanner<Void, Void>() {
+
+                        @Override
+                        public Void visitVariable(
+                            VariableTree node,
+                            Void unused
+                        ) {
+                            String type = node.getType().toString();
+
+                            if (
+                                type.equals("String") ||
+                                type.equals("String[]")
+                            ) {
+                                containsStrings[0] = true;
+                            }
+
+                            return super.visitVariable(node, unused);
+                        }
+
+                        @Override
+                        public Void visitLiteral(
+                            LiteralTree node,
+                            Void unused
+                        ) {
+                            if (node.getValue() instanceof String) {
+                                containsStrings[0] = true;
+                            }
+
+                            return null;
+                        }
+
+                    }.scan(m.getBody(), null);
+
+                    if (containsStrings[0]) {
+                        reject(
+                            "Addition in programs containing strings " +
+                            "is temporarily restricted in Java Beta."
+                        );
+                    }
                 }
 
                 @Override
@@ -1254,3 +1319,5 @@ public class TraceEntry {
     };
 
 })();
+
+
