@@ -1,4 +1,3 @@
-
 "use strict";
 
 const PARENT_ORIGIN =
@@ -7,13 +6,10 @@ const PARENT_ORIGIN =
 const BACKEND_ORIGIN =
     "https://codeverse-backend-p1sr.onrender.com";
 
-const CHEERPJ_LOADER =
-    "https://cjrtnc.leaningtech.com/5.0/loader.js";
-
-const JAVA_VERSION = 21;
-
-let runtimePromise = null;
 let testRunning = false;
+let activeWorker = null;
+
+const WORKER_TIMEOUT = 90000;
 
 function send(type, payload = {}) {
     if (window.parent === window) {
@@ -39,7 +35,9 @@ function describeError(error) {
         return "Unknown Java runtime error.";
     }
 
-    return String(error.message || error).slice(0, 2000);
+    return String(
+        error.message || error
+    ).slice(0, 2000);
 }
 
 function status(message, requestId) {
@@ -49,73 +47,181 @@ function status(message, requestId) {
     });
 }
 
-function loadCheerpJ() {
+// ==========================================
+// JAVA WEB WORKER
+// ==========================================
+
+function runWorkerTest(requestId) {
     return new Promise((resolve, reject) => {
-        if (typeof window.cheerpjInit === "function") {
-            resolve();
+
+        let worker;
+
+        try {
+            worker = new Worker(
+                "./java-engine-worker.js"
+            );
+        } catch (error) {
+            reject(
+                new Error(
+                    "Unable to start Java Web Worker: " +
+                    describeError(error)
+                )
+            );
+
             return;
         }
 
-        const script = document.createElement("script");
+        activeWorker = worker;
 
-        script.src = CHEERPJ_LOADER;
-        script.async = true;
-        script.referrerPolicy = "no-referrer";
+        let settled = false;
+        let started = false;
 
-        script.onload = () => resolve();
+        const timer = setTimeout(() => {
+            finish(
+                new Error(
+                    "Java Web Worker compatibility test timed out after 90 seconds."
+                )
+            );
+        }, WORKER_TIMEOUT);
 
-        script.onerror = () => {
-            script.remove();
+        function finish(error, result) {
+            if (settled) return;
 
-            reject(
-                new Error("Unable to load the Java runtime.")
+            settled = true;
+
+            clearTimeout(timer);
+
+            worker.terminate();
+
+            if (activeWorker === worker) {
+                activeWorker = null;
+            }
+
+            if (error) {
+                reject(error);
+            } else {
+                resolve(result);
+            }
+        }
+
+        worker.onmessage = event => {
+            const data = event.data;
+
+            if (!data || typeof data !== "object") {
+                return;
+            }
+
+            if (data.type === "READY" && !started) {
+
+                if (
+                    data.language !== "java" ||
+                    data.publicExecutionEnabled !== false
+                ) {
+                    finish(
+                        new Error(
+                            "Unexpected Java worker handshake."
+                        )
+                    );
+
+                    return;
+                }
+
+                started = true;
+
+                worker.postMessage({
+                    type: "RUN_COMPATIBILITY_TEST"
+                });
+
+            } else if (
+                data.type === "STATUS" &&
+                started
+            ) {
+                status(
+                    String(data.message).slice(0, 500),
+                    requestId
+                );
+
+            } else if (data.type === "ERROR") {
+
+                finish(
+                    new Error(
+                        String(
+                            data.error || "Java worker failed."
+                        ).slice(0, 2000)
+                    )
+                );
+
+            } else if (
+                data.type === "TEST_RESULT" &&
+                started
+            ) {
+                const names = [
+                    "Worker runtime initialization",
+                    "Java version",
+                    "Java compiler availability",
+                    "Java calculation",
+                    "DOM isolation"
+                ];
+
+                if (
+                    data.language !== "java" ||
+                    data.publicExecutionEnabled !== false ||
+                    !Array.isArray(data.checks) ||
+                    data.checks.length !== names.length ||
+                    !names.every(
+                        (name, i) =>
+                            data.checks[i]?.name === name &&
+                            typeof data.checks[i].passed === "boolean"
+                    )
+                ) {
+                    finish(
+                        new Error(
+                            "Invalid Java worker test result."
+                        )
+                    );
+
+                    return;
+                }
+
+                finish(null, data);
+            }
+        };
+
+        worker.onerror = event => {
+            finish(
+                new Error(
+                    "Java Web Worker error: " +
+                    (
+                        event.message ||
+                        "Runtime failed to load."
+                    )
+                )
             );
         };
 
-        document.head.appendChild(script);
+        worker.onmessageerror = () => {
+            finish(
+                new Error(
+                    "Unable to read Java worker response."
+                )
+            );
+        };
     });
 }
 
-async function initializeRuntime(requestId) {
-    if (!runtimePromise) {
-        runtimePromise = (async () => {
-            status(
-                "Loading CheerpJ runtime...",
-                requestId
-            );
+// ==========================================
+// AUTOMATIC WORKER CLEANUP
+// ==========================================
 
-            await loadCheerpJ();
-
-            status(
-                "Initializing Java 21...",
-                requestId
-            );
-
-            await window.cheerpjInit({
-                version: JAVA_VERSION,
-                status: "none"
-            });
-
-            status(
-                "Initializing Java library...",
-                requestId
-            );
-
-            const java =
-                await window.cheerpjRunLibrary("");
-
-            if (!java) {
-                throw new Error(
-                    "Java library initialization failed."
-                );
-            }
-
-            return java;
-        })();
+window.addEventListener("pagehide", () => {
+    if (activeWorker) {
+        activeWorker.terminate();
     }
+});
 
-    return runtimePromise;
-}
+// ==========================================
+// NETWORK SECURITY VERIFICATION
+// ==========================================
 
 async function verifyBlockedConnection(url) {
     const targetOrigin = new URL(url).origin;
@@ -141,6 +247,7 @@ async function verifyBlockedConnection(url) {
             if (blockedOrigin === targetOrigin) {
                 cspBlocked = true;
             }
+
         } catch {
             // Ignore unrelated or invalid violation URLs.
         }
@@ -173,7 +280,6 @@ async function verifyBlockedConnection(url) {
     } finally {
         clearTimeout(timer);
 
-        // Allow queued CSP violation events to arrive.
         await new Promise(resolve =>
             setTimeout(resolve, 300)
         );
@@ -195,6 +301,10 @@ async function verifyBlockedConnection(url) {
         timedOut
     };
 }
+
+// ==========================================
+// NETWORK SECURITY TESTS
+// ==========================================
 
 async function runNetworkTests(requestId) {
     const targets = [
@@ -220,6 +330,7 @@ async function runNetworkTests(requestId) {
     );
 
     for (const target of targets) {
+
         status(
             "Testing: " + target.name,
             requestId
@@ -235,6 +346,7 @@ async function runNetworkTests(requestId) {
                 " blocked by enforced CSP.",
                 requestId
             );
+
         } else {
             allPassed = false;
 
@@ -256,7 +368,12 @@ async function runNetworkTests(requestId) {
     return allPassed;
 }
 
+// ==========================================
+// JAVA COMPATIBILITY TEST
+// ==========================================
+
 async function runCompatibilityTest(requestId) {
+
     if (testRunning) {
         send("ERROR", {
             requestId,
@@ -272,69 +389,61 @@ async function runCompatibilityTest(requestId) {
     const checks = [];
 
     try {
-        const java = await initializeRuntime(requestId);
+        const result =
+            await runWorkerTest(requestId);
 
-        checks.push({
-            name: "Java runtime initialization",
-            passed: true
-        });
-
-        status(
-            "Checking Java version...",
-            requestId
-        );
-
-        const System = await java.java.lang.System;
+        const workerChecks = result.checks;
 
         const javaVersion = String(
-            await System.getProperty("java.version")
+            workerChecks[1].value || ""
         );
 
-        checks.push({
-            name: "Java version",
-            passed: javaVersion.startsWith("21"),
-            value: javaVersion
-        });
+        checks.push(
+            {
+                name: "Java runtime initialization",
+                passed: workerChecks[0].passed
+            },
+            {
+                name: "Java version",
+                passed:
+                    workerChecks[1].passed &&
+                    javaVersion.startsWith("21"),
+
+                value: javaVersion
+            },
+            {
+                name: "Java compiler availability",
+                passed: workerChecks[2].passed
+            },
+            {
+                name: "Fixed Java calculation",
+                passed:
+                    workerChecks[3].passed &&
+                    workerChecks[3].value === 150,
+
+                value: workerChecks[3].value
+            }
+        );
 
         status(
-            "Checking Java compiler...",
+            (
+                workerChecks[4].passed
+                    ? "[PASS]"
+                    : "[FAIL]"
+            ) + " Web Worker DOM isolation",
             requestId
         );
 
-        const ToolProvider =
-            await java.javax.tools.ToolProvider;
-
-        const compiler =
-            await ToolProvider.getSystemJavaCompiler();
-
-        checks.push({
-            name: "Java compiler availability",
-            passed:
-                compiler !== null &&
-                compiler !== undefined
-        });
-
         status(
-            "Executing fixed Java calculation...",
+            "Java Web Worker terminated after compatibility test.",
             requestId
         );
-
-        const MathClass = await java.java.lang.Math;
-
-        const calculation = Number(
-            await MathClass.abs(-150)
-        );
-
-        checks.push({
-            name: "Fixed Java calculation",
-            passed: calculation === 150,
-            value: calculation
-        });
 
         let parentAccessDenied = false;
 
         try {
             void window.parent.document.body;
+
         } catch (error) {
             parentAccessDenied =
                 error.name === "SecurityError";
@@ -349,7 +458,9 @@ async function runCompatibilityTest(requestId) {
             await runNetworkTests(requestId);
 
         const compatibilityPassed =
-            checks.every(check => check.passed);
+            checks.every(check => check.passed) &&
+            workerChecks[4].passed &&
+            result.success === true;
 
         const success =
             compatibilityPassed && networkPassed;
@@ -361,13 +472,16 @@ async function runCompatibilityTest(requestId) {
             javaVersion,
             checks,
             networkPassed,
+
             durationMs: Math.round(
                 performance.now() - startedAt
             ),
+
             publicExecutionEnabled: false
         });
 
     } catch (error) {
+
         send("ERROR", {
             requestId,
             error: describeError(error)
@@ -378,7 +492,12 @@ async function runCompatibilityTest(requestId) {
     }
 }
 
+// ==========================================
+// SECURE PARENT COMMUNICATION
+// ==========================================
+
 window.addEventListener("message", event => {
+
     if (
         event.origin !== PARENT_ORIGIN ||
         event.source !== window.parent ||
@@ -400,7 +519,9 @@ window.addEventListener("message", event => {
     }
 
     switch (message.type) {
+
         case "PING":
+
             send("PONG", {
                 requestId: message.requestId,
                 language: "java",
@@ -410,10 +531,15 @@ window.addEventListener("message", event => {
             break;
 
         case "RUN_COMPATIBILITY_TEST":
-            runCompatibilityTest(message.requestId);
+
+            runCompatibilityTest(
+                message.requestId
+            );
+
             break;
 
         case "EXECUTE":
+
             send("ERROR", {
                 requestId: message.requestId,
                 error:
@@ -423,6 +549,7 @@ window.addEventListener("message", event => {
             break;
 
         default:
+
             send("ERROR", {
                 requestId: message.requestId,
                 error: "Unsupported runtime request."
@@ -430,11 +557,18 @@ window.addEventListener("message", event => {
     }
 });
 
-window.addEventListener("unhandledrejection", event => {
-    send("RUNTIME_ERROR", {
-        error: describeError(event.reason)
-    });
-});
+// ==========================================
+// GLOBAL ERROR HANDLING
+// ==========================================
+
+window.addEventListener(
+    "unhandledrejection",
+    event => {
+        send("RUNTIME_ERROR", {
+            error: describeError(event.reason)
+        });
+    }
+);
 
 window.addEventListener("error", event => {
     send("RUNTIME_ERROR", {
@@ -444,9 +578,13 @@ window.addEventListener("error", event => {
     });
 });
 
+// ==========================================
+// RUNTIME READY
+// ==========================================
+
 send("READY", {
     language: "java",
     engine: "cheerpj",
-    version: "0.2.0-alpha",
+    version: "0.3.0-alpha",
     publicExecutionEnabled: false
 });
