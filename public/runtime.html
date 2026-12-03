@@ -2,9 +2,29 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+
+    <meta
+        http-equiv="Content-Security-Policy"
+        content="
+            default-src 'none';
+            script-src 'self' 'unsafe-eval' https://cjrtnc.leaningtech.com;
+            connect-src 'self' https://cjrtnc.leaningtech.com;
+            worker-src 'self' blob: https://cjrtnc.leaningtech.com;
+            style-src 'self' 'unsafe-inline' https://cjrtnc.leaningtech.com;
+            img-src 'self' data: blob: https://cjrtnc.leaningtech.com;
+            font-src 'self' data: https://cjrtnc.leaningtech.com;
+            frame-src https://cjrtnc.leaningtech.com;
+            object-src 'none';
+            base-uri 'none';
+            form-action 'none';
+        "
+    >
+
     <meta name="referrer" content="no-referrer">
+
     <title>CODEVERSE Java Execution Engine</title>
 </head>
+
 <body>
     <script src="./runtime.js" defer></script>
 </body>
