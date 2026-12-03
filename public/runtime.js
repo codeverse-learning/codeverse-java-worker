@@ -162,7 +162,7 @@ async function verifyBlockedConnection(url) {
             mode: "no-cors",
             credentials: "omit",
             cache: "no-store",
-            redirect: "error",
+            redirect: "follow",
             referrerPolicy: "no-referrer",
             signal: controller.signal
         });
