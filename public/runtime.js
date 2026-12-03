@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 const PARENT_ORIGIN =
     "https://codeverse-olive-three.vercel.app";
@@ -106,7 +106,7 @@ function validateTraceResult(result) {
 // JAVA TRACE WORKER CONTROLLER
 // ==========================================
 
-function runTraceWorker(requestId) {
+function runTraceWorker(requestId, sourceCode = null) {
 
     return new Promise((resolve, reject) => {
 
@@ -209,9 +209,17 @@ function runTraceWorker(requestId) {
 
                     started = true;
 
-                    worker.postMessage({
-                        type: "RUN_TRACE_TEST"
-                    });
+                    worker.postMessage(
+                        sourceCode === null
+                            ? {
+                                type: "RUN_TRACE_TEST"
+                            }
+                            : {
+                                type: "EXECUTE",
+                                language: "java",
+                                code: sourceCode
+                            }
+                    );
 
                     break;
 
@@ -237,6 +245,24 @@ function runTraceWorker(requestId) {
                             "Java execution exceeded the 15-second time limit."
                         );
                     }
+
+                    break;
+
+                case "RESULT":
+
+                    if (!started || sourceCode === null) return;
+
+                    if (
+                        data.language !== "java" ||
+                        !validateTraceResult(data.result)
+                    ) {
+                        finish(
+                            new Error("Invalid Java execution response.")
+                        );
+                        return;
+                    }
+
+                    finish(null, data);
 
                     break;
 

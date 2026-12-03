@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 const LOADER_URL =
     "https://cjrtnc.leaningtech.com/5.0/loader.js";
@@ -164,6 +164,61 @@ async function runCompatibilityTest() {
 // ==========================================
 // JAVA TRACE ENGINE
 // ==========================================
+
+async function executeUserCode(code) {
+
+    try {
+
+        if (
+            typeof code !== "string" ||
+            !code.trim() ||
+            code.length > MAX_CODE_LENGTH
+        ) {
+            throw new Error(
+                "Java source must contain 1 to 10,000 characters."
+            );
+        }
+
+        const java = await initializeRuntime();
+
+        status("Loading Java tracing engine...");
+
+        importScripts("./java-trace-engine.js");
+
+        const result =
+            await self.CodeverseJavaTrace.execute(
+                java,
+                code,
+                message => status(
+                    message,
+                    message === "Executing Java code..."
+                        ? "EXECUTING"
+                        : "COMPILING"
+                )
+            );
+
+        if (
+            !result ||
+            result.language !== "java" ||
+            typeof result.success !== "boolean" ||
+            !Array.isArray(result.steps) ||
+            result.steps.length > 500 ||
+            typeof result.output !== "string" ||
+            result.output.length > 10000
+        ) {
+            throw new Error("Invalid Java execution result.");
+        }
+
+        self.postMessage({
+            type: "RESULT",
+            language: "java",
+            result
+        });
+
+    } catch (error) {
+        sendError(error);
+    }
+}
 
 async function executeTraceProbe() {
 
