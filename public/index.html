@@ -1,0 +1,227 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+    <meta name="referrer" content="no-referrer">
+
+    <title>CODEVERSE | Java Runtime Engine</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            font-family: system-ui, sans-serif;
+            background: radial-gradient(
+                ellipse at top,
+                #21183d,
+                #0b0d17 65%
+            );
+            color: #f1f1ff;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 650px;
+        }
+
+        .card {
+            padding: 36px;
+            background: #151827;
+            border: 1px solid #34304c;
+            border-radius: 24px;
+            box-shadow: 0 20px 60px #0005;
+        }
+
+        .brand {
+            color: #a78bfa;
+            font-size: 14px;
+            font-weight: 800;
+            letter-spacing: 4px;
+        }
+
+        h1 {
+            margin: 18px 0 12px;
+            font-size: clamp(26px, 5vw, 36px);
+        }
+
+        .description {
+            color: #a5a8bd;
+            line-height: 1.8;
+        }
+
+        .status {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            padding: 8px 14px;
+            border-radius: 30px;
+            background: #22c55e15;
+            color: #4ade80;
+            font-size: 13px;
+        }
+
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #4ade80;
+        }
+
+        .details {
+            margin: 28px 0;
+            border-top: 1px solid #2b2e40;
+        }
+
+        .row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 15px;
+            padding: 16px 0;
+            border-bottom: 1px solid #2b2e40;
+            font-size: 14px;
+        }
+
+        .label {
+            color: #a5a8bd;
+        }
+
+        .pending {
+            color: #fbbf24;
+        }
+
+        .notice {
+            padding: 16px;
+            background: #f59e0b0c;
+            border: 1px solid #f59e0b30;
+            border-radius: 12px;
+            color: #e7c989;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        .footer {
+            margin-top: 24px;
+            text-align: center;
+            font-size: 12px;
+            color: #85889f;
+            line-height: 1.8;
+        }
+
+        a {
+            color: #a78bfa;
+            text-decoration: none;
+        }
+
+        a:hover {
+            text-decoration: underline;
+        }
+    </style>
+</head>
+
+<body>
+
+    <main class="container">
+
+        <section class="card">
+
+            <div class="brand">CODEVERSE</div>
+
+            <h1>Java Runtime Engine</h1>
+
+            <p class="description">
+                Dedicated browser-based Java compilation
+                and execution tracing infrastructure for
+                the CODEVERSE learning platform.
+            </p>
+
+            <div class="status">
+                <span class="dot"></span>
+                Status Page Online
+            </div>
+
+            <div class="details">
+
+                <div class="row">
+                    <span class="label">Engine</span>
+                    <strong>CheerpJ</strong>
+                </div>
+
+                <div class="row">
+                    <span class="label">Target Java Version</span>
+                    <strong>Java 21</strong>
+                </div>
+
+                <div class="row">
+                    <span class="label">Execution Environment</span>
+                    <strong>Browser</strong>
+                </div>
+
+                <div class="row">
+                    <span class="label">Runtime Status</span>
+                    <strong class="pending">
+                        Verification Pending
+                    </strong>
+                </div>
+
+                <div class="row">
+                    <span class="label">Public Code Execution</span>
+                    <strong class="pending">Disabled</strong>
+                </div>
+
+                <div class="row">
+                    <span class="label">Development Version</span>
+                    <strong>0.1.0-alpha</strong>
+                </div>
+
+            </div>
+
+            <div class="notice">
+                This runtime is currently under development.
+                Public Java code execution will remain disabled
+                until compatibility, isolation, execution limits
+                and licensing requirements are verified.
+            </div>
+
+        </section>
+
+        <footer class="footer">
+            CODEVERSE Java Runtime Infrastructure<br>
+
+            Runtime technology:
+            <a
+                href="https://cheerpj.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+            >
+                CheerpJ by Leaning Technologies
+            </a>
+
+            <br>
+
+            <a
+                href="https://codeverse-olive-three.vercel.app/"
+                target="_blank"
+                rel="noopener noreferrer"
+            >
+                Visit CODEVERSE
+            </a>
+        </footer>
+
+    </main>
+
+</body>
+</html>
