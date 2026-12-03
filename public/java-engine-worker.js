@@ -121,3 +121,24 @@ self.postMessage({
     language: "java",
     publicExecutionEnabled: false
 });
+
+// Fixed termination verification probe
+
+self.addEventListener("message", event => {
+    if (event.data?.type !== "TEST_TERMINATION") {
+        return;
+    }
+
+    if (started) return;
+
+    started = true;
+
+    self.postMessage({
+        type: "TERMINATION_TEST_STARTED"
+    });
+
+    while (true) {
+        // Intentional infinite loop.
+        // The parent must terminate this worker.
+    }
+});

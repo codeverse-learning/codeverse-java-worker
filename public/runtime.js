@@ -6,10 +6,16 @@ const PARENT_ORIGIN =
 const BACKEND_ORIGIN =
     "https://codeverse-backend-p1sr.onrender.com";
 
+const WORKER_TIMEOUT = 90000;
+const TERMINATION_TIMEOUT = 3000;
+const WORKER_STARTUP_TIMEOUT = 10000;
+
 let testRunning = false;
 let activeWorker = null;
 
-const WORKER_TIMEOUT = 90000;
+// ==========================================
+// PARENT COMMUNICATION
+// ==========================================
 
 function send(type, payload = {}) {
     if (window.parent === window) {
@@ -60,6 +66,7 @@ function runWorkerTest(requestId) {
             worker = new Worker(
                 "./java-engine-worker.js"
             );
+
         } catch (error) {
             reject(
                 new Error(
@@ -105,6 +112,7 @@ function runWorkerTest(requestId) {
         }
 
         worker.onmessage = event => {
+
             const data = event.data;
 
             if (!data || typeof data !== "object") {
@@ -210,12 +218,171 @@ function runWorkerTest(requestId) {
 }
 
 // ==========================================
+// FORCED WORKER TERMINATION TEST
+// ==========================================
+
+function testWorkerTermination(requestId) {
+    return new Promise((resolve, reject) => {
+
+        let worker;
+
+        try {
+            worker = new Worker(
+                "./java-engine-worker.js"
+            );
+
+        } catch (error) {
+            reject(
+                new Error(
+                    "Unable to start termination test worker: " +
+                    describeError(error)
+                )
+            );
+
+            return;
+        }
+
+        activeWorker = worker;
+
+        let settled = false;
+        let ready = false;
+        let started = false;
+        let timer = null;
+
+        const startupTimer = setTimeout(() => {
+            finish(
+                new Error(
+                    "Termination test worker failed to start."
+                )
+            );
+        }, WORKER_STARTUP_TIMEOUT);
+
+        function finish(error, result) {
+            if (settled) return;
+
+            settled = true;
+
+            clearTimeout(startupTimer);
+            clearTimeout(timer);
+
+            worker.terminate();
+
+            if (activeWorker === worker) {
+                activeWorker = null;
+            }
+
+            if (error) {
+                reject(error);
+            } else {
+                resolve(result);
+            }
+        }
+
+        worker.onmessage = event => {
+
+            const data = event.data;
+
+            if (!data || typeof data !== "object") {
+                return;
+            }
+
+            if (
+                data.type === "READY" &&
+                !ready
+            ) {
+                if (
+                    data.language !== "java" ||
+                    data.publicExecutionEnabled !== false
+                ) {
+                    finish(
+                        new Error(
+                            "Invalid termination worker handshake."
+                        )
+                    );
+
+                    return;
+                }
+
+                ready = true;
+
+                worker.postMessage({
+                    type: "TEST_TERMINATION"
+                });
+
+                return;
+            }
+
+            if (
+                data.type === "TERMINATION_TEST_STARTED" &&
+                ready &&
+                !started
+            ) {
+                started = true;
+
+                clearTimeout(startupTimer);
+
+                status(
+                    "Infinite loop probe started.",
+                    requestId
+                );
+
+                const startedAt = performance.now();
+
+                timer = setTimeout(() => {
+
+                    const duration = Math.round(
+                        performance.now() - startedAt
+                    );
+
+                    finish(null, {
+                        passed: true,
+                        durationMs: duration
+                    });
+
+                }, TERMINATION_TIMEOUT);
+
+                return;
+            }
+
+            if (data.type === "ERROR") {
+                finish(
+                    new Error(
+                        String(
+                            data.error ||
+                            "Termination test failed."
+                        ).slice(0, 2000)
+                    )
+                );
+            }
+        };
+
+        worker.onerror = event => {
+            finish(
+                new Error(
+                    event.message ||
+                    "Termination test worker failed."
+                )
+            );
+        };
+
+        worker.onmessageerror = () => {
+            finish(
+                new Error(
+                    "Invalid termination test response."
+                )
+            );
+        };
+    });
+}
+
+// ==========================================
 // AUTOMATIC WORKER CLEANUP
 // ==========================================
 
 window.addEventListener("pagehide", () => {
     if (activeWorker) {
         activeWorker.terminate();
+        activeWorker = null;
     }
 });
 
@@ -224,6 +391,7 @@ window.addEventListener("pagehide", () => {
 // ==========================================
 
 async function verifyBlockedConnection(url) {
+
     const targetOrigin = new URL(url).origin;
 
     let cspBlocked = false;
@@ -233,6 +401,7 @@ async function verifyBlockedConnection(url) {
     const controller = new AbortController();
 
     function onViolation(event) {
+
         if (
             event.effectiveDirective !== "connect-src" ||
             event.disposition !== "enforce"
@@ -278,6 +447,7 @@ async function verifyBlockedConnection(url) {
         fetchRejected = true;
 
     } finally {
+
         clearTimeout(timer);
 
         await new Promise(resolve =>
@@ -307,6 +477,7 @@ async function verifyBlockedConnection(url) {
 // ==========================================
 
 async function runNetworkTests(requestId) {
+
     const targets = [
         {
             name: "External website connection",
@@ -340,6 +511,7 @@ async function runNetworkTests(requestId) {
             await verifyBlockedConnection(target.url);
 
         if (result.passed) {
+
             status(
                 "[PASS] " +
                 target.name +
@@ -348,6 +520,7 @@ async function runNetworkTests(requestId) {
             );
 
         } else {
+
             allPassed = false;
 
             status(
@@ -375,6 +548,7 @@ async function runNetworkTests(requestId) {
 async function runCompatibilityTest(requestId) {
 
     if (testRunning) {
+
         send("ERROR", {
             requestId,
             error: "Java runtime is currently busy."
@@ -389,6 +563,11 @@ async function runCompatibilityTest(requestId) {
     const checks = [];
 
     try {
+
+        // ----------------------------------
+        // JAVA WEB WORKER COMPATIBILITY
+        // ----------------------------------
+
         const result =
             await runWorkerTest(requestId);
 
@@ -439,6 +618,10 @@ async function runCompatibilityTest(requestId) {
             requestId
         );
 
+        // ----------------------------------
+        // PARENT DOM ISOLATION
+        // ----------------------------------
+
         let parentAccessDenied = false;
 
         try {
@@ -454,16 +637,48 @@ async function runCompatibilityTest(requestId) {
             passed: parentAccessDenied
         });
 
+        // ----------------------------------
+        // FORCED WORKER TERMINATION
+        // ----------------------------------
+
+        status(
+            "----- WORKER TERMINATION TEST -----",
+            requestId
+        );
+
+        const terminationResult =
+            await testWorkerTermination(requestId);
+
+        status(
+            "[PASS] Worker termination invoked after " +
+            terminationResult.durationMs +
+            " ms.",
+            requestId
+        );
+
+        // ----------------------------------
+        // NETWORK SECURITY
+        // ----------------------------------
+
         const networkPassed =
             await runNetworkTests(requestId);
+
+        // ----------------------------------
+        // FINAL RESULT
+        // ----------------------------------
 
         const compatibilityPassed =
             checks.every(check => check.passed) &&
             workerChecks[4].passed &&
             result.success === true;
 
+        const terminationPassed =
+            terminationResult.passed === true;
+
         const success =
-            compatibilityPassed && networkPassed;
+            compatibilityPassed &&
+            terminationPassed &&
+            networkPassed;
 
         send("TEST_RESULT", {
             requestId,
@@ -472,6 +687,11 @@ async function runCompatibilityTest(requestId) {
             javaVersion,
             checks,
             networkPassed,
+
+            terminationPassed,
+
+            terminationDurationMs:
+                terminationResult.durationMs,
 
             durationMs: Math.round(
                 performance.now() - startedAt
@@ -585,6 +805,6 @@ window.addEventListener("error", event => {
 send("READY", {
     language: "java",
     engine: "cheerpj",
-    version: "0.3.0-alpha",
+    version: "0.4.0-alpha",
     publicExecutionEnabled: false
 });
