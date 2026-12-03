@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 self.CodeverseJavaTrace = (() => {
 
@@ -13,6 +13,379 @@ import com.sun.source.tree.*;
 import com.sun.source.util.*;
 
 public class AutoProbe {
+
+    static final Set<String> ALLOWED_TYPES = Set.of(
+        "void", "boolean", "byte", "short",
+        "int", "long", "float", "double",
+        "char", "String", "String[]",
+        "boolean[]", "byte[]", "short[]",
+        "int[]", "long[]", "float[]",
+        "double[]", "char[]"
+    );
+
+    static final Set<String> ALLOWED_CALLS = Set.of(
+        "System.out.println",
+        "System.out.print",
+        "Math.abs",
+        "Math.min",
+        "Math.max",
+        "Math.sqrt",
+        "Math.pow",
+        "Math.round",
+        "Math.floor",
+        "Math.ceil"
+    );
+
+    static final Set<String> ALLOWED_KINDS = Set.of(
+        "BLOCK", "VARIABLE",
+        "EXPRESSION_STATEMENT",
+        "RETURN", "IF",
+        "FOR_LOOP", "WHILE_LOOP", "DO_WHILE_LOOP",
+        "IDENTIFIER", "PRIMITIVE_TYPE", "ARRAY_TYPE",
+        "PARENTHESIZED", "ASSIGNMENT",
+        "PLUS_ASSIGNMENT", "MINUS_ASSIGNMENT",
+        "MULTIPLY_ASSIGNMENT", "DIVIDE_ASSIGNMENT",
+        "REMAINDER_ASSIGNMENT",
+        "PLUS", "MINUS", "MULTIPLY",
+        "DIVIDE", "REMAINDER",
+        "UNARY_PLUS", "UNARY_MINUS",
+        "PREFIX_INCREMENT", "PREFIX_DECREMENT",
+        "POSTFIX_INCREMENT", "POSTFIX_DECREMENT",
+        "EQUAL_TO", "NOT_EQUAL_TO",
+        "LESS_THAN", "LESS_THAN_EQUAL",
+        "GREATER_THAN", "GREATER_THAN_EQUAL",
+        "CONDITIONAL_AND", "CONDITIONAL_OR",
+        "LOGICAL_COMPLEMENT",
+        "INT_LITERAL", "LONG_LITERAL",
+        "FLOAT_LITERAL", "DOUBLE_LITERAL",
+        "BOOLEAN_LITERAL", "CHAR_LITERAL",
+        "STRING_LITERAL", "NULL_LITERAL",
+        "ARRAY_ACCESS", "NEW_ARRAY",
+        "MEMBER_SELECT", "METHOD_INVOCATION",
+        "CONDITIONAL_EXPRESSION", "TYPE_CAST",
+        "MODIFIERS"
+    );
+
+    static void reject(String message) {
+        throw new IllegalArgumentException(
+            "Java Beta restriction: " + message
+        );
+    }
+
+    static void checkName(String name) {
+        if (
+            !name.matches("[A-Za-z][A-Za-z0-9_]*") ||
+            Set.of(
+                "System", "Math", "String",
+                "Main", "TraceEntry", "AutoProbe"
+            ).contains(name)
+        ) {
+            reject("Unsupported identifier: " + name);
+        }
+    }
+
+    static void checkType(Tree type) {
+        if (
+            type == null ||
+            !ALLOWED_TYPES.contains(type.toString())
+        ) {
+            reject("Unsupported type: " + type);
+        }
+    }
+
+    static void validateProgram(
+        CompilationUnitTree unit,
+        ClassTree cls
+    ) {
+
+        if (!unit.getImports().isEmpty()) {
+            reject("Imports are not supported.");
+        }
+
+        if (
+            cls.getKind() != Tree.Kind.CLASS ||
+            cls.getExtendsClause() != null ||
+            !cls.getImplementsClause().isEmpty() ||
+            !cls.getPermitsClause().isEmpty() ||
+            !cls.getTypeParameters().isEmpty() ||
+            !cls.getModifiers().getAnnotations().isEmpty()
+        ) {
+            reject("Only a simple Main class is supported.");
+        }
+
+        if (
+            !Set.of(
+                javax.lang.model.element.Modifier.PUBLIC,
+                javax.lang.model.element.Modifier.FINAL
+            ).containsAll(cls.getModifiers().getFlags())
+        ) {
+            reject("Unsupported class modifiers.");
+        }
+
+        Set<String> methods = new HashSet<>();
+        Set<String> variables = new HashSet<>();
+
+        boolean mainFound = false;
+
+        for (Tree member : cls.getMembers()) {
+
+            if (!(member instanceof MethodTree)) {
+                reject("Only static methods are supported.");
+            }
+
+            MethodTree m = (MethodTree) member;
+
+            String name = m.getName().toString();
+
+            checkName(name);
+            checkType(m.getReturnType());
+
+            if (
+                m.getBody() == null ||
+                !m.getTypeParameters().isEmpty() ||
+                !m.getThrows().isEmpty() ||
+                m.getReceiverParameter() != null ||
+                !m.getModifiers().getAnnotations().isEmpty() ||
+                !m.getModifiers().getFlags().contains(
+                    javax.lang.model.element.Modifier.STATIC
+                )
+            ) {
+                reject("Unsupported method declaration.");
+            }
+
+            if (
+                !Set.of(
+                    javax.lang.model.element.Modifier.PUBLIC,
+                    javax.lang.model.element.Modifier.PRIVATE,
+                    javax.lang.model.element.Modifier.STATIC,
+                    javax.lang.model.element.Modifier.FINAL
+                ).containsAll(m.getModifiers().getFlags())
+            ) {
+                reject("Unsupported method modifiers.");
+            }
+
+            methods.add(name);
+
+            if (
+                name.equals("main") &&
+                m.getReturnType().toString().equals("void") &&
+                m.getParameters().size() == 1 &&
+                m.getParameters().get(0)
+                    .getType().toString().equals("String[]") &&
+                m.getModifiers().getFlags().contains(
+                    javax.lang.model.element.Modifier.PUBLIC
+                )
+            ) {
+                mainFound = true;
+            }
+
+            for (VariableTree p : m.getParameters()) {
+                checkName(p.getName().toString());
+                checkType(p.getType());
+                variables.add(p.getName().toString());
+            }
+
+            new TreeScanner<Void, Void>() {
+
+                @Override
+                public Void visitVariable(
+                    VariableTree node,
+                    Void unused
+                ) {
+                    checkName(node.getName().toString());
+                    checkType(node.getType());
+                    variables.add(node.getName().toString());
+
+                    return super.visitVariable(node, unused);
+                }
+
+            }.scan(m.getBody(), null);
+        }
+
+        if (!mainFound) {
+            reject("Use public static void main(String[] args).");
+        }
+
+        for (Tree member : cls.getMembers()) {
+
+            MethodTree m = (MethodTree) member;
+
+            new TreeScanner<Void, Void>() {
+
+                @Override
+                public Void scan(Tree node, Void unused) {
+
+                    if (
+                        node != null &&
+                        !ALLOWED_KINDS.contains(
+                            node.getKind().name()
+                        )
+                    ) {
+                        reject(
+                            "Unsupported syntax: " +
+                            node.getKind()
+                        );
+                    }
+
+                    return super.scan(node, unused);
+                }
+
+                @Override
+                public Void visitModifiers(
+                    ModifiersTree node,
+                    Void unused
+                ) {
+                    if (
+                        !node.getAnnotations().isEmpty() ||
+                        !Set.of(
+                            javax.lang.model.element.Modifier.FINAL
+                        ).containsAll(node.getFlags())
+                    ) {
+                        reject("Unsupported variable modifiers.");
+                    }
+
+                    return null;
+                }
+
+                @Override
+                public Void visitIdentifier(
+                    IdentifierTree node,
+                    Void unused
+                ) {
+
+                    String name = node.getName().toString();
+
+                    if (
+                        !variables.contains(name) &&
+                        !name.equals("String")
+                    ) {
+                        reject("Unsupported reference: " + name);
+                    }
+
+                    return null;
+                }
+
+                @Override
+                public Void visitMethodInvocation(
+                    MethodInvocationTree node,
+                    Void unused
+                ) {
+
+                    if (!node.getTypeArguments().isEmpty()) {
+                        reject("Generic method calls are unsupported.");
+                    }
+
+                    ExpressionTree target =
+                        node.getMethodSelect();
+
+                    boolean allowed =
+                        target instanceof IdentifierTree id &&
+                        methods.contains(
+                            id.getName().toString()
+                        );
+
+                    if (
+                        !allowed &&
+                        target instanceof MemberSelectTree
+                    ) {
+                        allowed = ALLOWED_CALLS.contains(
+                            target.toString()
+                        );
+                    }
+
+                    if (!allowed) {
+                        reject(
+                            "Unsupported method call: " + target
+                        );
+                    }
+
+                    scan(node.getArguments(), unused);
+
+                    return null;
+                }
+
+                @Override
+                public Void visitMemberSelect(
+                    MemberSelectTree node,
+                    Void unused
+                ) {
+
+                    if (
+                        !node.getIdentifier()
+                            .contentEquals("length")
+                    ) {
+                        reject(
+                            "Unsupported member access: " + node
+                        );
+                    }
+
+                    scan(node.getExpression(), unused);
+
+                    return null;
+                }
+
+                @Override
+                public Void visitNewArray(
+                    NewArrayTree node,
+                    Void unused
+                ) {
+
+                    if (node.getType() != null) {
+                        checkType(node.getType());
+                    }
+
+                    if (node.getDimensions().size() > 1) {
+                        reject(
+                            "Multidimensional arrays are unsupported."
+                        );
+                    }
+
+                    for (
+                        ExpressionTree dimension :
+                        node.getDimensions()
+                    ) {
+
+                        if (
+                            !(dimension instanceof LiteralTree lit) ||
+                            !(lit.getValue() instanceof Integer size) ||
+                            size < 0 ||
+                            size > 1000
+                        ) {
+                            reject(
+                                "Array size must be a constant from 0 to 1000."
+                            );
+                        }
+                    }
+
+                    if (
+                        node.getInitializers() != null &&
+                        node.getInitializers().size() > 1000
+                    ) {
+                        reject("Array initializer is too large.");
+                    }
+
+                    return super.visitNewArray(node, unused);
+                }
+
+                @Override
+                public Void visitLiteral(
+                    LiteralTree node,
+                    Void unused
+                ) {
+
+                    if (
+                        node.getValue() instanceof String s &&
+                        s.length() > 1000
+                    ) {
+                        reject("String literal is too long.");
+                    }
+
+                    return null;
+                }
+
+            }.scan(m.getBody(), null);
+        }
+    }
 
     public static String instrument() throws Exception {
         return transform(
@@ -74,6 +447,8 @@ public class AutoProbe {
                         "Use a single Main class without a package."
                     );
                 }
+
+                validateProgram(unit, cls);
 
                 class Walker {
 
