@@ -3,41 +3,97 @@
 const LOADER_URL =
     "https://cjrtnc.leaningtech.com/5.0/loader.js";
 
-let started = false;
+const MAX_CODE_LENGTH = 10000;
 
-function status(message) {
+let started = false;
+let runtimePromise = null;
+
+// ==========================================
+// COMMUNICATION
+// ==========================================
+
+function status(message, phase = "INITIALIZING") {
     self.postMessage({
         type: "STATUS",
-        message
+        message,
+        phase
     });
 }
 
+function sendError(error) {
+    self.postMessage({
+        type: "ERROR",
+        error: String(
+            error?.message ||
+            error ||
+            "Unknown Java execution error."
+        ).slice(0, 2000)
+    });
+}
+
+// ==========================================
+// JAVA RUNTIME INITIALIZATION
+// ==========================================
+
+async function initializeRuntime() {
+
+    if (!runtimePromise) {
+
+        runtimePromise = (async () => {
+
+            status(
+                "Loading CheerpJ inside Web Worker..."
+            );
+
+            importScripts(LOADER_URL);
+
+            status("Initializing Java 21...");
+
+            await cheerpjInit({
+                version: 21,
+                status: "none"
+            });
+
+            status("Initializing Java library...");
+
+            const java =
+                await cheerpjRunLibrary("");
+
+            if (!java) {
+                throw new Error(
+                    "Java runtime initialization failed."
+                );
+            }
+
+            return java;
+
+        })();
+    }
+
+    return runtimePromise;
+}
+
+// ==========================================
+// JAVA COMPATIBILITY TEST
+// ==========================================
+
 async function runCompatibilityTest() {
+
     const startedAt = performance.now();
     const checks = [];
 
     try {
-        status("Loading CheerpJ inside Web Worker...");
 
-        importScripts(LOADER_URL);
-
-        status("Initializing Java 21...");
-
-        await cheerpjInit({
-            version: 21,
-            status: "none"
-        });
+        const java =
+            await initializeRuntime();
 
         checks.push({
             name: "Worker runtime initialization",
             passed: true
         });
 
-        status("Initializing Java library...");
-
-        const java = await cheerpjRunLibrary("");
-
-        const System = await java.java.lang.System;
+        const System =
+            await java.java.lang.System;
 
         const version = String(
             await System.getProperty("java.version")
@@ -64,7 +120,8 @@ async function runCompatibilityTest() {
 
         status("Executing fixed Java calculation...");
 
-        const MathClass = await java.java.lang.Math;
+        const MathClass =
+            await java.java.lang.Math;
 
         const result = Number(
             await MathClass.abs(-150)
@@ -86,59 +143,224 @@ async function runCompatibilityTest() {
         self.postMessage({
             type: "TEST_RESULT",
             language: "java",
-            success: checks.every(check => check.passed),
+            success: checks.every(
+                check => check.passed
+            ),
             checks,
+
             durationMs: Math.round(
                 performance.now() - startedAt
             ),
+
             publicExecutionEnabled: false
         });
 
     } catch (error) {
-        self.postMessage({
-            type: "ERROR",
-            error: String(
-                error?.message || error
-            ).slice(0, 2000)
-        });
+
+        sendError(error);
     }
 }
 
-self.addEventListener("message", event => {
-    if (started) return;
+// ==========================================
+// JAVA TRACE ENGINE
+// ==========================================
 
-    if (event.data?.type !== "RUN_COMPATIBILITY_TEST") {
-        return;
+async function executeTraceProbe() {
+
+    const code = `
+public class Main {
+    public static void main(String[] args) {
+        int sum = 0;
+
+        for (int i = 1; i <= 5; i++) {
+            sum += i;
+            System.out.println(sum);
+        }
     }
+}
+`.trim();
 
-    started = true;
+    try {
 
-    runCompatibilityTest();
-});
+        if (code.length > MAX_CODE_LENGTH) {
+            throw new Error(
+                "Java source exceeds the maximum size."
+            );
+        }
 
-self.postMessage({
-    type: "READY",
-    language: "java",
-    publicExecutionEnabled: false
-});
+        const java =
+            await initializeRuntime();
 
-// Fixed termination verification probe
+        status("Loading Java tracing engine...");
 
-self.addEventListener("message", event => {
-    if (event.data?.type !== "TEST_TERMINATION") {
-        return;
+        importScripts("./java-trace-engine.js");
+
+        if (
+            !self.CodeverseJavaTrace ||
+            typeof self.CodeverseJavaTrace.execute
+                !== "function"
+        ) {
+            throw new Error(
+                "Java tracing engine is unavailable."
+            );
+        }
+
+        const result =
+            await self.CodeverseJavaTrace.execute(
+                java,
+                code,
+                message => {
+
+                    const phase =
+                        message === "Executing Java code..."
+                            ? "EXECUTING"
+                            : "COMPILING";
+
+                    status(message, phase);
+                }
+            );
+
+        if (
+            !result ||
+            result.language !== "java" ||
+            typeof result.success !== "boolean" ||
+            !Array.isArray(result.steps) ||
+            result.steps.length > 500 ||
+            typeof result.output !== "string" ||
+            result.output.length > 10000
+        ) {
+            throw new Error(
+                "Invalid Java trace result."
+            );
+        }
+
+        const expectedOutput =
+            "1\n3\n6\n10\n15\n";
+
+        const actualOutput =
+            result.output.replace(/\r/g, "");
+
+        const snapshotPassed =
+            result.steps.some(
+                step =>
+                    step.variables?.sum === "15"
+            );
+
+        const probePassed =
+            result.success === true &&
+            actualOutput === expectedOutput &&
+            snapshotPassed;
+
+        self.postMessage({
+            type: "TRACE_TEST_RESULT",
+            language: "java",
+            success: probePassed,
+            result,
+            publicExecutionEnabled: false
+        });
+
+    } catch (error) {
+
+        sendError(error);
     }
+}
 
-    if (started) return;
+// ==========================================
+// TERMINATION PROBE
+// ==========================================
 
-    started = true;
+function runTerminationProbe() {
 
     self.postMessage({
         type: "TERMINATION_TEST_STARTED"
     });
 
     while (true) {
-        // Intentional infinite loop.
-        // The parent must terminate this worker.
+        // Fixed probe controlled by the parent timeout.
     }
+}
+
+// ==========================================
+// REQUEST HANDLER
+// ==========================================
+
+self.addEventListener("message", event => {
+
+    const message = event.data;
+
+    if (
+        !message ||
+        typeof message !== "object" ||
+        started
+    ) {
+        return;
+    }
+
+    switch (message.type) {
+
+        case "RUN_COMPATIBILITY_TEST":
+
+            started = true;
+
+            runCompatibilityTest();
+
+            break;
+
+        case "RUN_TRACE_TEST":
+
+            started = true;
+
+            executeTraceProbe();
+
+            break;
+
+        case "TEST_TERMINATION":
+
+            started = true;
+
+            runTerminationProbe();
+
+            break;
+
+        case "EXECUTE":
+
+            sendError(
+                new Error(
+                    "Public Java execution is currently disabled."
+                )
+            );
+
+            break;
+
+        default:
+
+            sendError(
+                new Error(
+                    "Unsupported Java worker request."
+                )
+            );
+    }
+});
+
+// ==========================================
+// GLOBAL ERROR HANDLING
+// ==========================================
+
+self.addEventListener(
+    "unhandledrejection",
+    event => {
+        sendError(event.reason);
+    }
+);
+
+// ==========================================
+// WORKER READY
+// ==========================================
+
+self.postMessage({
+    type: "READY",
+    language: "java",
+    engine: "cheerpj",
+    version: "0.5.0-alpha",
+    publicExecutionEnabled: false
 });

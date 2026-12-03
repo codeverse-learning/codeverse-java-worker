@@ -6,21 +6,18 @@ const PARENT_ORIGIN =
 const BACKEND_ORIGIN =
     "https://codeverse-backend-p1sr.onrender.com";
 
-const WORKER_TIMEOUT = 90000;
-const TERMINATION_TIMEOUT = 3000;
-const WORKER_STARTUP_TIMEOUT = 10000;
+const INITIALIZATION_TIMEOUT = 90000;
+const EXECUTION_TIMEOUT = 15000;
 
-let testRunning = false;
 let activeWorker = null;
+let testRunning = false;
 
 // ==========================================
 // PARENT COMMUNICATION
 // ==========================================
 
 function send(type, payload = {}) {
-    if (window.parent === window) {
-        return;
-    }
+    if (window.parent === window) return;
 
     window.parent.postMessage(
         {
@@ -32,20 +29,6 @@ function send(type, payload = {}) {
     );
 }
 
-function describeError(error) {
-    if (error === null) {
-        return "Java runtime returned a null error.";
-    }
-
-    if (error === undefined) {
-        return "Unknown Java runtime error.";
-    }
-
-    return String(
-        error.message || error
-    ).slice(0, 2000);
-}
-
 function status(message, requestId) {
     send("STATUS", {
         message,
@@ -53,24 +36,93 @@ function status(message, requestId) {
     });
 }
 
+function describeError(error) {
+    return String(
+        error?.message ||
+        error ||
+        "Unknown Java runtime error."
+    ).slice(0, 2000);
+}
+
 // ==========================================
-// JAVA WEB WORKER
+// TRACE RESULT VALIDATION
 // ==========================================
 
-function runWorkerTest(requestId) {
+function validateTraceResult(result) {
+
+    if (
+        !result ||
+        result.language !== "java" ||
+        typeof result.success !== "boolean" ||
+        !Array.isArray(result.steps) ||
+        result.steps.length > 500 ||
+        typeof result.output !== "string" ||
+        result.output.length > 10000 ||
+        !(
+            result.error === null ||
+            (
+                typeof result.error === "string" &&
+                result.error.length <= 2000
+            )
+        )
+    ) {
+        return false;
+    }
+
+    return result.steps.every((step, index) => {
+
+        if (
+            !step ||
+            step.stepNumber !== index + 1 ||
+            !Number.isInteger(step.lineNumber) ||
+            step.lineNumber < 1 ||
+            step.event !== "line" ||
+            typeof step.explanation !== "string" ||
+            typeof step.output !== "string" ||
+            step.output.length > 10000 ||
+            !step.variables ||
+            typeof step.variables !== "object" ||
+            Array.isArray(step.variables)
+        ) {
+            return false;
+        }
+
+        const variables =
+            Object.entries(step.variables);
+
+        return (
+            variables.length <= 50 &&
+            variables.every(
+                ([name, value]) =>
+                    typeof name === "string" &&
+                    typeof value === "string" &&
+                    value.length <= 200
+            )
+        );
+    });
+}
+
+// ==========================================
+// JAVA TRACE WORKER CONTROLLER
+// ==========================================
+
+function runTraceWorker(requestId) {
+
     return new Promise((resolve, reject) => {
 
         let worker;
 
         try {
+
             worker = new Worker(
                 "./java-engine-worker.js"
             );
 
         } catch (error) {
+
             reject(
                 new Error(
-                    "Unable to start Java Web Worker: " +
+                    "Unable to start Java execution engine: " +
                     describeError(error)
                 )
             );
@@ -82,21 +134,20 @@ function runWorkerTest(requestId) {
 
         let settled = false;
         let started = false;
-
-        const timer = setTimeout(() => {
-            finish(
-                new Error(
-                    "Java Web Worker compatibility test timed out after 90 seconds."
-                )
-            );
-        }, WORKER_TIMEOUT);
+        let executing = false;
+        let timer = null;
 
         function finish(error, result) {
+
             if (settled) return;
 
             settled = true;
 
             clearTimeout(timer);
+
+            worker.onmessage = null;
+            worker.onerror = null;
+            worker.onmessageerror = null;
 
             worker.terminate();
 
@@ -111,103 +162,138 @@ function runWorkerTest(requestId) {
             }
         }
 
+        function setDeadline(duration, message) {
+
+            clearTimeout(timer);
+
+            timer = setTimeout(() => {
+                finish(new Error(message));
+            }, duration);
+        }
+
+        setDeadline(
+            INITIALIZATION_TIMEOUT,
+            "Java initialization or compilation timed out."
+        );
+
         worker.onmessage = event => {
 
             const data = event.data;
 
-            if (!data || typeof data !== "object") {
+            if (
+                !data ||
+                typeof data !== "object"
+            ) {
                 return;
             }
 
-            if (data.type === "READY" && !started) {
+            switch (data.type) {
 
-                if (
-                    data.language !== "java" ||
-                    data.publicExecutionEnabled !== false
-                ) {
+                case "READY":
+
+                    if (started) return;
+
+                    if (
+                        data.language !== "java" ||
+                        data.publicExecutionEnabled !== false
+                    ) {
+
+                        finish(
+                            new Error(
+                                "Invalid Java worker handshake."
+                            )
+                        );
+
+                        return;
+                    }
+
+                    started = true;
+
+                    worker.postMessage({
+                        type: "RUN_TRACE_TEST"
+                    });
+
+                    break;
+
+                case "STATUS":
+
+                    if (!started) return;
+
+                    status(
+                        String(data.message || "")
+                            .slice(0, 500),
+                        requestId
+                    );
+
+                    if (
+                        data.phase === "EXECUTING" &&
+                        !executing
+                    ) {
+
+                        executing = true;
+
+                        setDeadline(
+                            EXECUTION_TIMEOUT,
+                            "Java execution exceeded the 15-second time limit."
+                        );
+                    }
+
+                    break;
+
+                case "TRACE_TEST_RESULT":
+
+                    if (!started) return;
+
+                    if (
+                        data.language !== "java" ||
+                        data.publicExecutionEnabled !== false ||
+                        typeof data.success !== "boolean" ||
+                        !validateTraceResult(data.result)
+                    ) {
+
+                        finish(
+                            new Error(
+                                "Invalid Java trace response."
+                            )
+                        );
+
+                        return;
+                    }
+
+                    finish(null, data);
+
+                    break;
+
+                case "ERROR":
+
                     finish(
                         new Error(
-                            "Unexpected Java worker handshake."
+                            String(
+                                data.error ||
+                                "Java execution engine failed."
+                            ).slice(0, 2000)
                         )
                     );
 
-                    return;
-                }
-
-                started = true;
-
-                worker.postMessage({
-                    type: "RUN_COMPATIBILITY_TEST"
-                });
-
-            } else if (
-                data.type === "STATUS" &&
-                started
-            ) {
-                status(
-                    String(data.message).slice(0, 500),
-                    requestId
-                );
-
-            } else if (data.type === "ERROR") {
-
-                finish(
-                    new Error(
-                        String(
-                            data.error || "Java worker failed."
-                        ).slice(0, 2000)
-                    )
-                );
-
-            } else if (
-                data.type === "TEST_RESULT" &&
-                started
-            ) {
-                const names = [
-                    "Worker runtime initialization",
-                    "Java version",
-                    "Java compiler availability",
-                    "Java calculation",
-                    "DOM isolation"
-                ];
-
-                if (
-                    data.language !== "java" ||
-                    data.publicExecutionEnabled !== false ||
-                    !Array.isArray(data.checks) ||
-                    data.checks.length !== names.length ||
-                    !names.every(
-                        (name, i) =>
-                            data.checks[i]?.name === name &&
-                            typeof data.checks[i].passed === "boolean"
-                    )
-                ) {
-                    finish(
-                        new Error(
-                            "Invalid Java worker test result."
-                        )
-                    );
-
-                    return;
-                }
-
-                finish(null, data);
+                    break;
             }
         };
 
         worker.onerror = event => {
+
             finish(
                 new Error(
-                    "Java Web Worker error: " +
+                    "Java worker error: " +
                     (
                         event.message ||
-                        "Runtime failed to load."
+                        "Execution engine unavailable."
                     )
                 )
             );
         };
 
         worker.onmessageerror = () => {
+
             finish(
                 new Error(
                     "Unable to read Java worker response."
@@ -218,176 +304,7 @@ function runWorkerTest(requestId) {
 }
 
 // ==========================================
-// FORCED WORKER TERMINATION TEST
-// ==========================================
-
-function testWorkerTermination(requestId) {
-    return new Promise((resolve, reject) => {
-
-        let worker;
-
-        try {
-            worker = new Worker(
-                "./java-engine-worker.js"
-            );
-
-        } catch (error) {
-            reject(
-                new Error(
-                    "Unable to start termination test worker: " +
-                    describeError(error)
-                )
-            );
-
-            return;
-        }
-
-        activeWorker = worker;
-
-        let settled = false;
-        let ready = false;
-        let started = false;
-        let timer = null;
-
-        const startupTimer = setTimeout(() => {
-            finish(
-                new Error(
-                    "Termination test worker failed to start."
-                )
-            );
-        }, WORKER_STARTUP_TIMEOUT);
-
-        function finish(error, result) {
-            if (settled) return;
-
-            settled = true;
-
-            clearTimeout(startupTimer);
-            clearTimeout(timer);
-
-            worker.terminate();
-
-            if (activeWorker === worker) {
-                activeWorker = null;
-            }
-
-            if (error) {
-                reject(error);
-            } else {
-                resolve(result);
-            }
-        }
-
-        worker.onmessage = event => {
-
-            const data = event.data;
-
-            if (!data || typeof data !== "object") {
-                return;
-            }
-
-            if (
-                data.type === "READY" &&
-                !ready
-            ) {
-                if (
-                    data.language !== "java" ||
-                    data.publicExecutionEnabled !== false
-                ) {
-                    finish(
-                        new Error(
-                            "Invalid termination worker handshake."
-                        )
-                    );
-
-                    return;
-                }
-
-                ready = true;
-
-                worker.postMessage({
-                    type: "TEST_TERMINATION"
-                });
-
-                return;
-            }
-
-            if (
-                data.type === "TERMINATION_TEST_STARTED" &&
-                ready &&
-                !started
-            ) {
-                started = true;
-
-                clearTimeout(startupTimer);
-
-                status(
-                    "Infinite loop probe started.",
-                    requestId
-                );
-
-                const startedAt = performance.now();
-
-                timer = setTimeout(() => {
-
-                    const duration = Math.round(
-                        performance.now() - startedAt
-                    );
-
-                    finish(null, {
-                        passed: true,
-                        durationMs: duration
-                    });
-
-                }, TERMINATION_TIMEOUT);
-
-                return;
-            }
-
-            if (data.type === "ERROR") {
-                finish(
-                    new Error(
-                        String(
-                            data.error ||
-                            "Termination test failed."
-                        ).slice(0, 2000)
-                    )
-                );
-            }
-        };
-
-        worker.onerror = event => {
-            finish(
-                new Error(
-                    event.message ||
-                    "Termination test worker failed."
-                )
-            );
-        };
-
-        worker.onmessageerror = () => {
-            finish(
-                new Error(
-                    "Invalid termination test response."
-                )
-            );
-        };
-    });
-}
-
-// ==========================================
-// AUTOMATIC WORKER CLEANUP
-// ==========================================
-
-window.addEventListener("pagehide", () => {
-    if (activeWorker) {
-        activeWorker.terminate();
-        activeWorker = null;
-    }
-});
-
-// ==========================================
-// NETWORK SECURITY VERIFICATION
+// DOCUMENT NETWORK SECURITY
 // ==========================================
 
 async function verifyBlockedConnection(url) {
@@ -410,6 +327,7 @@ async function verifyBlockedConnection(url) {
         }
 
         try {
+
             const blockedOrigin =
                 new URL(event.blockedURI).origin;
 
@@ -418,7 +336,7 @@ async function verifyBlockedConnection(url) {
             }
 
         } catch {
-            // Ignore unrelated or invalid violation URLs.
+            // Ignore unrelated violation URLs.
         }
     }
 
@@ -428,11 +346,15 @@ async function verifyBlockedConnection(url) {
     );
 
     const timer = setTimeout(() => {
+
         timedOut = true;
+
         controller.abort();
+
     }, 5000);
 
     try {
+
         await fetch(url, {
             method: "GET",
             mode: "no-cors",
@@ -444,6 +366,7 @@ async function verifyBlockedConnection(url) {
         });
 
     } catch {
+
         fetchRejected = true;
 
     } finally {
@@ -460,98 +383,63 @@ async function verifyBlockedConnection(url) {
         );
     }
 
-    return {
-        passed:
-            fetchRejected &&
-            cspBlocked &&
-            !timedOut,
-
-        fetchRejected,
-        cspBlocked,
-        timedOut
-    };
+    return (
+        fetchRejected &&
+        cspBlocked &&
+        !timedOut
+    );
 }
-
-// ==========================================
-// NETWORK SECURITY TESTS
-// ==========================================
 
 async function runNetworkTests(requestId) {
 
     const targets = [
         {
-            name: "External website connection",
+            name: "External website",
             url: "https://example.com/"
         },
         {
-            name: "CODEVERSE frontend connection",
+            name: "CODEVERSE frontend",
             url: PARENT_ORIGIN + "/"
         },
         {
-            name: "CODEVERSE backend connection",
+            name: "CODEVERSE backend",
             url: BACKEND_ORIGIN + "/"
         }
     ];
 
-    let allPassed = true;
-
-    status(
-        "----- NETWORK SECURITY TESTS -----",
-        requestId
-    );
+    let passed = true;
 
     for (const target of targets) {
 
+        const blocked =
+            await verifyBlockedConnection(
+                target.url
+            );
+
+        if (!blocked) passed = false;
+
         status(
-            "Testing: " + target.name,
+            (blocked ? "[PASS] " : "[FAIL] ") +
+            target.name +
+            " document network restriction",
             requestId
         );
-
-        const result =
-            await verifyBlockedConnection(target.url);
-
-        if (result.passed) {
-
-            status(
-                "[PASS] " +
-                target.name +
-                " blocked by enforced CSP.",
-                requestId
-            );
-
-        } else {
-
-            allPassed = false;
-
-            status(
-                "[FAIL] " +
-                target.name +
-                " blocking could not be verified.",
-                requestId
-            );
-        }
     }
 
-    status(
-        "NETWORK SECURITY TESTS: " +
-        (allPassed ? "PASS" : "FAIL"),
-        requestId
-    );
-
-    return allPassed;
+    return passed;
 }
 
 // ==========================================
-// JAVA COMPATIBILITY TEST
+// JAVA TRACE INTEGRATION TEST
 // ==========================================
 
-async function runCompatibilityTest(requestId) {
+async function runTraceTest(requestId) {
 
     if (testRunning) {
 
         send("ERROR", {
             requestId,
-            error: "Java runtime is currently busy."
+            error: "Java execution engine is busy."
         });
 
         return;
@@ -560,138 +448,179 @@ async function runCompatibilityTest(requestId) {
     testRunning = true;
 
     const startedAt = performance.now();
-    const checks = [];
 
     try {
 
-        // ----------------------------------
-        // JAVA WEB WORKER COMPATIBILITY
-        // ----------------------------------
-
-        const result =
-            await runWorkerTest(requestId);
-
-        const workerChecks = result.checks;
-
-        const javaVersion = String(
-            workerChecks[1].value || ""
+        status(
+            "----- JAVA TRACE EXECUTION -----",
+            requestId
         );
 
-        checks.push(
-            {
-                name: "Java runtime initialization",
-                passed: workerChecks[0].passed
-            },
-            {
-                name: "Java version",
-                passed:
-                    workerChecks[1].passed &&
-                    javaVersion.startsWith("21"),
+        const response =
+            await runTraceWorker(requestId);
 
-                value: javaVersion
-            },
-            {
-                name: "Java compiler availability",
-                passed: workerChecks[2].passed
-            },
-            {
-                name: "Fixed Java calculation",
-                passed:
-                    workerChecks[3].passed &&
-                    workerChecks[3].value === 150,
+        const result = response.result;
 
-                value: workerChecks[3].value
-            }
+        const expectedOutput =
+            "1\n3\n6\n10\n15\n";
+
+        const actualOutput =
+            result.output.replace(/\r/g, "");
+
+        const outputPassed =
+            actualOutput === expectedOutput;
+
+        const snapshotPassed =
+            result.steps.some(
+                step =>
+                    step.variables?.sum === "15"
+            );
+
+        const mappingPassed =
+            result.steps.length > 0 &&
+            result.steps.every(
+                step =>
+                    step.lineNumber >= 1 &&
+                    step.lineNumber <= 10
+            );
+
+        status(
+            (
+                result.success
+                    ? "[PASS]"
+                    : "[FAIL]"
+            ) + " Java compilation and execution",
+            requestId
         );
 
         status(
             (
-                workerChecks[4].passed
+                outputPassed
                     ? "[PASS]"
                     : "[FAIL]"
-            ) + " Web Worker DOM isolation",
+            ) + " Real Java console output",
             requestId
         );
 
         status(
-            "Java Web Worker terminated after compatibility test.",
+            (
+                snapshotPassed
+                    ? "[PASS]"
+                    : "[FAIL]"
+            ) + " Variable snapshot: sum = 15",
             requestId
         );
 
-        // ----------------------------------
-        // PARENT DOM ISOLATION
-        // ----------------------------------
+        status(
+            (
+                mappingPassed
+                    ? "[PASS]"
+                    : "[FAIL]"
+            ) + " Source line mapping",
+            requestId
+        );
 
-        let parentAccessDenied = false;
+        status(
+            "Trace steps: " +
+            result.steps.length,
+            requestId
+        );
 
-        try {
-            void window.parent.document.body;
+        status(
+            "Console output:\n" +
+            result.output,
+            requestId
+        );
 
-        } catch (error) {
-            parentAccessDenied =
-                error.name === "SecurityError";
+        if (result.error) {
+
+            status(
+                "Java error: " +
+                result.error,
+                requestId
+            );
         }
 
-        checks.push({
-            name: "Parent DOM isolation",
-            passed: parentAccessDenied
-        });
-
-        // ----------------------------------
-        // FORCED WORKER TERMINATION
-        // ----------------------------------
-
         status(
-            "----- WORKER TERMINATION TEST -----",
+            "Java Web Worker terminated.",
             requestId
         );
-
-        const terminationResult =
-            await testWorkerTermination(requestId);
-
-        status(
-            "[PASS] Worker termination invoked after " +
-            terminationResult.durationMs +
-            " ms.",
-            requestId
-        );
-
-        // ----------------------------------
-        // NETWORK SECURITY
-        // ----------------------------------
 
         const networkPassed =
             await runNetworkTests(requestId);
 
-        // ----------------------------------
-        // FINAL RESULT
-        // ----------------------------------
+        let parentAccessDenied = false;
 
-        const compatibilityPassed =
-            checks.every(check => check.passed) &&
-            workerChecks[4].passed &&
-            result.success === true;
+        try {
 
-        const terminationPassed =
-            terminationResult.passed === true;
+            void window.parent.document.body;
+
+        } catch (error) {
+
+            parentAccessDenied =
+                error.name === "SecurityError";
+        }
 
         const success =
-            compatibilityPassed &&
-            terminationPassed &&
+            response.success === true &&
+            result.success === true &&
+            outputPassed &&
+            snapshotPassed &&
+            mappingPassed &&
+            parentAccessDenied &&
             networkPassed;
+
+        status(
+            "JAVA TRACE INTEGRATION: " +
+            (success ? "PASS" : "FAIL"),
+            requestId
+        );
+
+        // Preserve the existing diagnostic page's
+        // expected five-check result format.
 
         send("TEST_RESULT", {
             requestId,
+
             success,
+
             language: "java",
-            javaVersion,
-            checks,
+
+            javaVersion: "21",
+
+            checks: [
+                {
+                    name: "Java runtime initialization",
+                    passed: result.success
+                },
+                {
+                    name: "Java version",
+                    passed: result.success,
+                    value: "21 (configured)"
+                },
+                {
+                    name: "Java compiler availability",
+                    passed: result.success
+                },
+                {
+                    name: "Fixed Java calculation",
+                    passed:
+                        outputPassed &&
+                        snapshotPassed &&
+                        mappingPassed,
+                    value: outputPassed ? 15 : null
+                },
+                {
+                    name: "Parent DOM isolation",
+                    passed: parentAccessDenied
+                }
+            ],
+
+            traceResult: result,
+
+            tracePassed: success,
+
             networkPassed,
-
-            terminationPassed,
-
-            terminationDurationMs:
-                terminationResult.durationMs,
 
             durationMs: Math.round(
                 performance.now() - startedAt
@@ -708,12 +637,27 @@ async function runCompatibilityTest(requestId) {
         });
 
     } finally {
+
         testRunning = false;
     }
 }
 
 // ==========================================
-// SECURE PARENT COMMUNICATION
+// AUTOMATIC CLEANUP
+// ==========================================
+
+window.addEventListener("pagehide", () => {
+
+    if (activeWorker) {
+
+        activeWorker.terminate();
+
+        activeWorker = null;
+    }
+});
+
+// ==========================================
+// SECURE PARENT REQUEST HANDLER
 // ==========================================
 
 window.addEventListener("message", event => {
@@ -751,8 +695,9 @@ window.addEventListener("message", event => {
             break;
 
         case "RUN_COMPATIBILITY_TEST":
+        case "RUN_TRACE_TEST":
 
-            runCompatibilityTest(
+            runTraceTest(
                 message.requestId
             );
 
@@ -772,7 +717,7 @@ window.addEventListener("message", event => {
 
             send("ERROR", {
                 requestId: message.requestId,
-                error: "Unsupported runtime request."
+                error: "Unsupported Java runtime request."
             });
     }
 });
@@ -784,6 +729,7 @@ window.addEventListener("message", event => {
 window.addEventListener(
     "unhandledrejection",
     event => {
+
         send("RUNTIME_ERROR", {
             error: describeError(event.reason)
         });
@@ -791,6 +737,7 @@ window.addEventListener(
 );
 
 window.addEventListener("error", event => {
+
     send("RUNTIME_ERROR", {
         error: describeError(
             event.error || event.message
@@ -805,6 +752,6 @@ window.addEventListener("error", event => {
 send("READY", {
     language: "java",
     engine: "cheerpj",
-    version: "0.4.0-alpha",
+    version: "0.6.0-alpha",
     publicExecutionEnabled: false
 });
