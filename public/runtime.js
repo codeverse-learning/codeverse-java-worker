@@ -1,7 +1,11 @@
+
 "use strict";
 
 const PARENT_ORIGIN =
     "https://codeverse-olive-three.vercel.app";
+
+const BACKEND_ORIGIN =
+    "https://codeverse-backend-p1sr.onrender.com";
 
 const CHEERPJ_LOADER =
     "https://cjrtnc.leaningtech.com/5.0/loader.js";
@@ -75,18 +79,27 @@ function loadCheerpJ() {
 async function initializeRuntime(requestId) {
     if (!runtimePromise) {
         runtimePromise = (async () => {
-            status("Loading CheerpJ runtime...", requestId);
+            status(
+                "Loading CheerpJ runtime...",
+                requestId
+            );
 
             await loadCheerpJ();
 
-            status("Initializing Java 21...", requestId);
+            status(
+                "Initializing Java 21...",
+                requestId
+            );
 
             await window.cheerpjInit({
                 version: JAVA_VERSION,
                 status: "none"
             });
 
-            status("Initializing Java library...", requestId);
+            status(
+                "Initializing Java library...",
+                requestId
+            );
 
             const java =
                 await window.cheerpjRunLibrary("");
@@ -102,6 +115,145 @@ async function initializeRuntime(requestId) {
     }
 
     return runtimePromise;
+}
+
+async function verifyBlockedConnection(url) {
+    const targetOrigin = new URL(url).origin;
+
+    let cspBlocked = false;
+    let fetchRejected = false;
+    let timedOut = false;
+
+    const controller = new AbortController();
+
+    function onViolation(event) {
+        if (
+            event.effectiveDirective !== "connect-src" ||
+            event.disposition !== "enforce"
+        ) {
+            return;
+        }
+
+        try {
+            const blockedOrigin =
+                new URL(event.blockedURI).origin;
+
+            if (blockedOrigin === targetOrigin) {
+                cspBlocked = true;
+            }
+        } catch {
+            // Ignore unrelated or invalid violation URLs.
+        }
+    }
+
+    document.addEventListener(
+        "securitypolicyviolation",
+        onViolation
+    );
+
+    const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, 5000);
+
+    try {
+        await fetch(url, {
+            method: "GET",
+            mode: "no-cors",
+            credentials: "omit",
+            cache: "no-store",
+            redirect: "error",
+            referrerPolicy: "no-referrer",
+            signal: controller.signal
+        });
+
+    } catch {
+        fetchRejected = true;
+
+    } finally {
+        clearTimeout(timer);
+
+        // Allow queued CSP violation events to arrive.
+        await new Promise(resolve =>
+            setTimeout(resolve, 300)
+        );
+
+        document.removeEventListener(
+            "securitypolicyviolation",
+            onViolation
+        );
+    }
+
+    return {
+        passed:
+            fetchRejected &&
+            cspBlocked &&
+            !timedOut,
+
+        fetchRejected,
+        cspBlocked,
+        timedOut
+    };
+}
+
+async function runNetworkTests(requestId) {
+    const targets = [
+        {
+            name: "External website connection",
+            url: "https://example.com/"
+        },
+        {
+            name: "CODEVERSE frontend connection",
+            url: PARENT_ORIGIN + "/"
+        },
+        {
+            name: "CODEVERSE backend connection",
+            url: BACKEND_ORIGIN + "/"
+        }
+    ];
+
+    let allPassed = true;
+
+    status(
+        "----- NETWORK SECURITY TESTS -----",
+        requestId
+    );
+
+    for (const target of targets) {
+        status(
+            "Testing: " + target.name,
+            requestId
+        );
+
+        const result =
+            await verifyBlockedConnection(target.url);
+
+        if (result.passed) {
+            status(
+                "[PASS] " +
+                target.name +
+                " blocked by enforced CSP.",
+                requestId
+            );
+        } else {
+            allPassed = false;
+
+            status(
+                "[FAIL] " +
+                target.name +
+                " blocking could not be verified.",
+                requestId
+            );
+        }
+    }
+
+    status(
+        "NETWORK SECURITY TESTS: " +
+        (allPassed ? "PASS" : "FAIL"),
+        requestId
+    );
+
+    return allPassed;
 }
 
 async function runCompatibilityTest(requestId) {
@@ -127,7 +279,10 @@ async function runCompatibilityTest(requestId) {
             passed: true
         });
 
-        status("Checking Java version...", requestId);
+        status(
+            "Checking Java version...",
+            requestId
+        );
 
         const System = await java.java.lang.System;
 
@@ -141,7 +296,10 @@ async function runCompatibilityTest(requestId) {
             value: javaVersion
         });
 
-        status("Checking Java compiler...", requestId);
+        status(
+            "Checking Java compiler...",
+            requestId
+        );
 
         const ToolProvider =
             await java.javax.tools.ToolProvider;
@@ -151,8 +309,9 @@ async function runCompatibilityTest(requestId) {
 
         checks.push({
             name: "Java compiler availability",
-            passed: compiler !== null &&
-                    compiler !== undefined
+            passed:
+                compiler !== null &&
+                compiler !== undefined
         });
 
         status(
@@ -186,9 +345,14 @@ async function runCompatibilityTest(requestId) {
             passed: parentAccessDenied
         });
 
-        const success = checks.every(
-            check => check.passed
-        );
+        const networkPassed =
+            await runNetworkTests(requestId);
+
+        const compatibilityPassed =
+            checks.every(check => check.passed);
+
+        const success =
+            compatibilityPassed && networkPassed;
 
         send("TEST_RESULT", {
             requestId,
@@ -196,6 +360,7 @@ async function runCompatibilityTest(requestId) {
             language: "java",
             javaVersion,
             checks,
+            networkPassed,
             durationMs: Math.round(
                 performance.now() - startedAt
             ),
@@ -282,6 +447,6 @@ window.addEventListener("error", event => {
 send("READY", {
     language: "java",
     engine: "cheerpj",
-    version: "0.1.0-alpha",
+    version: "0.2.0-alpha",
     publicExecutionEnabled: false
 });
